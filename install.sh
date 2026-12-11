@@ -156,7 +156,7 @@ else
     console.log([String(r.tag_name).replace(/^v/, ""), z.name, z.browser_download_url, s.browser_download_url].join("\t"));
   ' "$TMP/release.json") || die "The release is missing its zip or SHA256SUMS file."
   IFS=$'\t' read -r VERSION ZIP_NAME ZIP_URL SUMS_URL <<< "$INFO"
-  say "Downloading Update My Spool v$VERSION…"
+  say "Downloading Update My Spool v${VERSION}…"
   curl -fSL --progress-bar "$ZIP_URL" -o "$TMP/$ZIP_NAME" || die "Download failed."
   curl -fsSL "$SUMS_URL" -o "$TMP/SHA256SUMS" || die "Couldn't download SHA256SUMS."
 fi
@@ -168,7 +168,7 @@ else GOT_SUM=$(sha256sum "$TMP/$ZIP_NAME" | awk '{print $1}'); fi
 ok "Checksum verified"
 
 # ---------------------------------------------------------------- install the app files
-say "Installing v$VERSION…"
+say "Installing v${VERSION}…"
 mkdir -p "$ROOT/app/versions" "$ROOT/data" "$ROOT/backups" "$ROOT/bin" "$ROOT/run" "$LOGS"
 chmod 700 "$ROOT" "$ROOT/data" "$ROOT/backups"
 DEST="$ROOT/app/versions/$VERSION"
@@ -426,7 +426,7 @@ EOF
   if [ -f "$APP/Contents/Resources/build-id" ] && [ "$(cat "$APP/Contents/Resources/build-id")" = "$BUILD_ID" ] && [ -x "$APP/Contents/MacOS/UpdateMySpool" ]; then
     ok "Kept $APP (unchanged)"
   else
-    say "Creating $APP…"
+    say "Creating ${APP}…"
     rm -rf "$APP"
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     cp "$TMP/Info.plist" "$APP/Contents/Info.plist"
@@ -475,7 +475,7 @@ EOF
 
 if [ $IS_MAC = 1 ]; then
   if [ -f "$DEST/macos/build-app.sh" ]; then
-    say "Setting up $APP…"
+    say "Setting up ${APP}…"
     UMS_ICON="$DEST/assets/icon.png"
     set +e
     /bin/bash "$DEST/macos/build-app.sh" --app "$APP" --launch "$ROOT/bin/launch.sh" --icon "$UMS_ICON"
