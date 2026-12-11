@@ -233,6 +233,7 @@ ROOT="$ROOT"
 NODE="$NODE"
 EOF
 cat >> "$ROOT/bin/run.sh" <<'EOF'
+umask 077 # library, settings and sign-in token: readable by you only
 set -a
 [ -f "$ROOT/config.env" ] && . "$ROOT/config.env"
 set +a
@@ -270,8 +271,14 @@ EOF
 
 cat > "$ROOT/bin/launch.sh" <<EOF
 #!/bin/bash
-# Run when you open "Update My Spool": starts the server in the background if it
-# isn't running yet, then opens the app in your browser.
+# Starts Update My Spool and opens it in your browser.
+#
+# The "Update My Spool" app calls this with:
+#   status  exit 0 if the server is already answering
+#   serve   run the server in the foreground (the app waits on it, so macOS keeps
+#           the app's Local Network permission for the server while it runs)
+#   open    wait until the server answers, then open it in the browser
+# Run from Terminal without an argument, it starts the server in the background.
 ROOT="$ROOT"
 LOGS="$LOGS"
 EOF
@@ -281,30 +288,109 @@ set -a
 set +a
 PORT="${PORT:-4560}"
 health() { /usr/bin/curl -fsS -m 2 "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q '"app":"update-my-spool"'; }
-if ! health; then
-  mkdir -p "$LOGS"
-  # Keep the log small: start a new one past 5 MB.
-  if [ -f "$LOGS/server.log" ] && [ "$(wc -c < "$LOGS/server.log")" -gt 5000000 ]; then mv -f "$LOGS/server.log" "$LOGS/server.old.log"; fi
-  nohup "$ROOT/bin/run.sh" >> "$LOGS/server.log" 2>&1 < /dev/null &
+open_app() {
   for _ in $(seq 1 120); do health && break; sleep 0.25; done
-fi
-if health; then
-  [ "${UMS_NO_BROWSER:-}" = 1 ] || open "http://localhost:$PORT"
-else
+  if health; then
+    [ "${UMS_NO_BROWSER:-}" = 1 ] || open "http://localhost:$PORT"
+    return 0
+  fi
   msg="Details are in ~/Library/Logs/Update My Spool/server.log"
   grep -q "already in use" "$LOGS/server.log" 2>/dev/null && msg="Port $PORT is used by another app. Change PORT in ~/Library/Application Support/Update My Spool/config.env."
   /usr/bin/osascript -e "display alert \"Update My Spool couldn't start\" message \"$msg\"" >/dev/null 2>&1 || echo "Couldn't start: $msg" >&2
-  exit 1
-fi
+  return 1
+}
+serve() {
+  mkdir -p "$LOGS"
+  # Keep the log small: start a new one past 5 MB.
+  if [ -f "$LOGS/server.log" ] && [ "$(wc -c < "$LOGS/server.log")" -gt 5000000 ]; then mv -f "$LOGS/server.log" "$LOGS/server.old.log"; fi
+  exec "$ROOT/bin/run.sh" >> "$LOGS/server.log" 2>&1 < /dev/null
+}
+case "${1:-}" in
+  status) health ;;
+  serve) serve ;;
+  open) open_app ;;
+  foreground) # the script-only launcher (no Xcode tools): serve here, open the browser alongside
+    if health; then open_app; exit; fi
+    open_app &
+    serve ;;
+  *)
+    health || nohup "$0" serve > /dev/null 2>&1 < /dev/null &
+    open_app ;;
+esac
 EOF
 chmod 755 "$ROOT/bin/run.sh" "$ROOT/bin/launch.sh"
 
 # ---------------------------------------------------------------- the clickable app (macOS)
+# A small app that runs the server for as long as it is open, so macOS applies the
+# app's Local Network permission to it. It has no window or Dock icon. Opening it
+# again just opens the browser; Quit in the web app stops the server and the app.
+# The bundle is only rebuilt when the launcher itself changes, so macOS keeps
+# treating it as the same app (and doesn't ask for Local Network again) after updates.
 if [ $IS_MAC = 1 ]; then
-  say "Creating $APP…"
-  rm -rf "$APP"
-  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-  cat > "$APP/Contents/Info.plist" <<EOF
+  LAUNCH_ESC=$(printf '%s' "$ROOT/bin/launch.sh" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  cat > "$TMP/launcher.m" <<EOF
+// Update My Spool launcher (built by install.sh).
+#import <Cocoa/Cocoa.h>
+static NSString *const kLaunch = @"$LAUNCH_ESC";
+
+@interface Launcher : NSObject <NSApplicationDelegate>
+@property(strong) NSTask *server;
+@end
+
+@implementation Launcher
+- (int)script:(NSString *)mode wait:(BOOL)wait {
+  NSTask *t = [NSTask new];
+  t.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
+  t.arguments = @[ kLaunch, mode ];
+  if (![t launchAndReturnError:nil]) return -1;
+  if (!wait) return 0;
+  [t waitUntilExit];
+  return t.terminationStatus;
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+  if ([self script:@"status" wait:YES] == 0) {  // already running (e.g. started from Terminal)
+    [self script:@"open" wait:YES];
+    [NSApp terminate:nil];
+    return;
+  }
+  NSTask *t = [NSTask new];
+  t.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
+  t.arguments = @[ kLaunch, @"serve" ];
+  t.terminationHandler = ^(NSTask *done) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+  };
+  if (![t launchAndReturnError:nil]) {
+    [NSApp terminate:nil];
+    return;
+  }
+  self.server = t;
+  [self script:@"open" wait:NO];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+  [self script:@"open" wait:NO];
+  return NO;
+}
+- (void)applicationWillTerminate:(NSNotification *)note {
+  NSTask *t = self.server;
+  if (t.running) {
+    [t terminate];  // SIGTERM: run.sh stops the server cleanly
+    for (int i = 0; i < 50 && t.running; i++) [NSThread sleepForTimeInterval:0.1];
+  }
+}
+@end
+
+int main(void) {
+  @autoreleasepool {
+    NSApplication *app = [NSApplication sharedApplication];
+    Launcher *launcher = [Launcher new];
+    app.delegate = launcher;
+    [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [app run];
+  }
+  return 0;
+}
+EOF
+  cat > "$TMP/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -315,58 +401,50 @@ if [ $IS_MAC = 1 ]; then
   <key>CFBundleExecutable</key><string>UpdateMySpool</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$VERSION</string>
-  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSUIElement</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Update My Spool connects to your Bambu Lab printer on your Wi-Fi to read its status and load or unload filament.</string>
 </dict>
 </plist>
 EOF
-  # A tiny compiled launcher when the Xcode command line tools are there (Homebrew
-  # installs them), so macOS sees a real app for the Local Network permission.
-  # Otherwise a shell script does the same job.
-  EXE="$APP/Contents/MacOS/UpdateMySpool"
-  if xcode-select -p >/dev/null 2>&1 && command -v cc >/dev/null; then
-    LAUNCH_C=$(printf '%s' "$ROOT/bin/launch.sh" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    cat > "$TMP/launcher.c" <<EOF
-#include <spawn.h>
-#include <sys/wait.h>
-extern char **environ;
-int main(void) {
-  char *argv[] = { "/bin/bash", "$LAUNCH_C", 0 };
-  pid_t pid;
-  int status = 1;
-  if (posix_spawn(&pid, "/bin/bash", 0, 0, argv, environ) != 0) return 1;
-  waitpid(pid, &status, 0);
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-}
-EOF
-    cc -O2 -o "$EXE" "$TMP/launcher.c" 2>/dev/null || EXE_FALLBACK=1
+  HAVE_CC=0
+  xcode-select -p >/dev/null 2>&1 && command -v cc >/dev/null && HAVE_CC=1
+  BUILD_ID=$(cat "$TMP/launcher.m" "$TMP/Info.plist" | shasum -a 256 | awk '{print $1}')-$HAVE_CC
+  if [ -f "$APP/Contents/Resources/build-id" ] && [ "$(cat "$APP/Contents/Resources/build-id")" = "$BUILD_ID" ] && [ -x "$APP/Contents/MacOS/UpdateMySpool" ]; then
+    ok "Kept $APP (unchanged)"
   else
-    EXE_FALLBACK=1
-  fi
-  if [ "${EXE_FALLBACK:-0}" = 1 ]; then
-    printf '#!/bin/bash\nexec /bin/bash "%s"\n' "$ROOT/bin/launch.sh" > "$EXE"
-  fi
-  chmod 755 "$EXE"
+    say "Creating $APP…"
+    rm -rf "$APP"
+    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+    cp "$TMP/Info.plist" "$APP/Contents/Info.plist"
+    EXE="$APP/Contents/MacOS/UpdateMySpool"
+    if [ $HAVE_CC = 1 ] && cc -fobjc-arc -O2 -mmacosx-version-min=12.0 -framework Cocoa -o "$EXE" "$TMP/launcher.m" 2> "$TMP/cc.log"; then
+      :
+    else
+      [ $HAVE_CC = 1 ] && { echo "Couldn't compile the launcher; using a script instead:"; cat "$TMP/cc.log"; }
+      printf '#!/bin/bash\nexec /bin/bash "%s" foreground\n' "$ROOT/bin/launch.sh" > "$EXE"
+    fi
+    chmod 755 "$EXE"
+    echo "$BUILD_ID" > "$APP/Contents/Resources/build-id"
 
-  # App icon (optional): built from icon.png in the UMS-releases repo.
-  if curl -fsSL -m 20 "$RAW/assets/icon.png" -o "$TMP/icon.png" 2>/dev/null; then
-    ICONSET="$TMP/AppIcon.iconset"
-    mkdir -p "$ICONSET"
-    for s in 16 32 128 256 512; do
-      sips -z $s $s "$TMP/icon.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null 2>&1 || true
-      sips -z $((s * 2)) $((s * 2)) "$TMP/icon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null 2>&1 || true
-    done
-    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null || true
-  fi
+    # App icon (optional): built from icon.png in the UMS-releases repo.
+    if curl -fsSL -m 20 "$RAW/assets/icon.png" -o "$TMP/icon.png" 2>/dev/null; then
+      ICONSET="$TMP/AppIcon.iconset"
+      mkdir -p "$ICONSET"
+      for s in 16 32 128 256 512; do
+        sips -z $s $s "$TMP/icon.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null 2>&1 || true
+        sips -z $((s * 2)) $((s * 2)) "$TMP/icon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null 2>&1 || true
+      done
+      iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null || true
+    fi
 
-  codesign --force --sign - "$APP" >/dev/null 2>&1 || true
-  # Make Finder, Launchpad and Spotlight notice the new app straight away.
-  touch "$APP"
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
-  ok "Created $APP"
+    codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+    # Make Finder, Launchpad and Spotlight notice the new app straight away.
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
+    ok "Created $APP"
+  fi
 fi
 
 echo
