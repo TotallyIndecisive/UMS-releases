@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="128" alt="Update My Spool logo" />
+
 # Update My Spool
 
 A filament library for the **Bambu Lab A1 mini** that keeps itself up to date: load and unload filament from your browser, watch the printer, and every print takes its grams off the right spool.

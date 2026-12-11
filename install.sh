@@ -231,13 +231,14 @@ cat > "$ROOT/bin/run.sh" <<EOF
 # If a freshly updated version fails straight away, switch back to the previous one.
 ROOT="$ROOT"
 NODE="$NODE"
+APP="$APP"
 EOF
 cat >> "$ROOT/bin/run.sh" <<'EOF'
 umask 077 # library, settings and sign-in token: readable by you only
 set -a
 [ -f "$ROOT/config.env" ] && . "$ROOT/config.env"
 set +a
-export UMS_INSTALL_ROOT="$ROOT" UMS_DATA_DIR="$ROOT/data"
+export UMS_INSTALL_ROOT="$ROOT" UMS_DATA_DIR="$ROOT/data" UMS_LAUNCHER_APP="$APP"
 export PATH="$(dirname "$NODE"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$ROOT/run"
 echo $$ > "$ROOT/run/server.pid"
@@ -429,21 +430,36 @@ EOF
     chmod 755 "$EXE"
     echo "$BUILD_ID" > "$APP/Contents/Resources/build-id"
 
-    # App icon (optional): built from icon.png in the UMS-releases repo.
-    if curl -fsSL -m 20 "$RAW/assets/icon.png" -o "$TMP/icon.png" 2>/dev/null; then
-      ICONSET="$TMP/AppIcon.iconset"
-      mkdir -p "$ICONSET"
-      for s in 16 32 128 256 512; do
-        sips -z $s $s "$TMP/icon.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null 2>&1 || true
-        sips -z $((s * 2)) $((s * 2)) "$TMP/icon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null 2>&1 || true
-      done
-      iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null || true
-    fi
-
     codesign --force --sign - "$APP" >/dev/null 2>&1 || true
     # Make Finder, Launchpad and Spotlight notice the new app straight away.
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
     ok "Created $APP"
+  fi
+
+  # App icon: the logo that ships with this version (assets/icon.png). Older
+  # versions have none, so fall back to the one in the UMS-releases repo. Only
+  # touched when the logo changed, because re-signing can make macOS ask for
+  # Local Network access again. The app does the same after an in-app update.
+  ICON_SRC="$DEST/assets/icon.png"
+  if [ ! -f "$ICON_SRC" ] && curl -fsSL -m 20 "$RAW/assets/icon.png" -o "$TMP/icon.png" 2>/dev/null; then ICON_SRC="$TMP/icon.png"; fi
+  if [ -f "$ICON_SRC" ]; then
+    ICON_SUM=$(shasum -a 256 "$ICON_SRC" | awk '{print $1}')
+    if [ "$(cat "$APP/Contents/Resources/icon.sha256" 2>/dev/null)" != "$ICON_SUM" ]; then
+      ICONSET="$TMP/AppIcon.iconset"
+      rm -rf "$ICONSET"
+      mkdir -p "$ICONSET"
+      for s in 16 32 128 256 512; do
+        sips -z $s $s "$ICON_SRC" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null 2>&1 || true
+        sips -z $((s * 2)) $((s * 2)) "$ICON_SRC" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null 2>&1 || true
+      done
+      if iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null; then
+        echo "$ICON_SUM" > "$APP/Contents/Resources/icon.sha256"
+        codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+        touch "$APP"
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
+        ok "App icon updated"
+      fi
+    fi
   fi
 fi
 
