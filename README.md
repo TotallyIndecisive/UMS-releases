@@ -16,7 +16,9 @@ curl -fsSL https://raw.githubusercontent.com/TotallyIndecisive/UMS-releases/main
 
 Then open **Update My Spool** from your home folder's **Applications**, Launchpad or Spotlight. It runs in the background and opens in your browser at <http://localhost:4560>. Allow **Local Network** access when macOS asks, so it can reach your printer.
 
-**Needs:** macOS 12 or newer and Node.js 20+ (the installer offers to install it with Homebrew).
+While it runs, a spool icon sits in the menu bar: click it to see the current print and the loaded spool, check for updates, turn on notifications or Open at Login, or **Quit**.
+
+**Needs:** macOS 12 or newer and Node.js 20+ (the installer offers to install it with Homebrew). The menu bar is built with Apple's command line tools (`xcode-select --install`); without them the app still works, without the menu bar.
 
 ## Update
 
@@ -34,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/TotallyIndecisive/UMS-releases/main
 |---|---|
 | `--import <folder>` | Copy your library and settings from an earlier copy's `data` folder |
 | `--version 0.16.0` | Install a specific version instead of the latest |
-| `--uninstall` | Remove the app, keep your library |
+| `--uninstall` | Remove the app (and Open at Login), keep your library |
 | `--uninstall --purge` | Remove the app and delete your library, settings and backups |
 | `--no-open` | Don't open the app when the install finishes |
 

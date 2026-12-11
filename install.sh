@@ -85,11 +85,18 @@ stop_server() {
 if [ $UNINSTALL = 1 ]; then
   stop_server
   rm -rf "$APP" "${ROOT:?}/app" "${ROOT:?}/bin" "${ROOT:?}/run"
+  # "Open at Login" (set from the menu bar) is a launch agent: remove it too.
+  LOGIN_AGENT="$HOME/Library/LaunchAgents/$BUNDLE_ID.login.plist"
+  if [ -f "$LOGIN_AGENT" ]; then
+    launchctl bootout "gui/$(id -u)/$BUNDLE_ID.login" >/dev/null 2>&1 || true
+    rm -f "$LOGIN_AGENT"
+  fi
   ok "Removed the app."
   if [ $PURGE = 1 ]; then
     answer=$(ask "Delete your library, settings and backups in \"$ROOT\" too? This can't be undone. [y/N]")
     if [[ "$answer" =~ ^[Yy] ]]; then
       rm -rf "$ROOT" "$LOGS"
+      [ $IS_MAC = 1 ] && defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
       ok "Deleted your data."
     else
       echo "Kept your data in $ROOT"
@@ -327,7 +334,10 @@ chmod 755 "$ROOT/bin/run.sh" "$ROOT/bin/launch.sh"
 # again just opens the browser; Quit in the web app stops the server and the app.
 # The bundle is only rebuilt when the launcher itself changes, so macOS keeps
 # treating it as the same app (and doesn't ask for Local Network again) after updates.
-if [ $IS_MAC = 1 ]; then
+# From v0.17.0 the app (with its menu bar) ships inside each release, in macos/, and
+# macos/build-app.sh builds it; the app rebuilds itself the same way after an in-app
+# update. Older versions don't have it, so they get the simple launcher below.
+legacy_launcher() {
   LAUNCH_ESC=$(printf '%s' "$ROOT/bin/launch.sh" | sed 's/\\/\\\\/g; s/"/\\"/g')
   cat > "$TMP/launcher.m" <<EOF
 // Update My Spool launcher (built by install.sh).
@@ -460,6 +470,24 @@ EOF
         ok "App icon updated"
       fi
     fi
+  fi
+}
+
+if [ $IS_MAC = 1 ]; then
+  if [ -f "$DEST/macos/build-app.sh" ]; then
+    say "Setting up $APP…"
+    UMS_ICON="$DEST/assets/icon.png"
+    set +e
+    /bin/bash "$DEST/macos/build-app.sh" --app "$APP" --launch "$ROOT/bin/launch.sh" --icon "$UMS_ICON"
+    code=$?
+    set -e
+    case $code in
+      0) ok "Kept $APP (unchanged)" ;;
+      10 | 11) ok "Updated $APP" ;;
+      *) die "Couldn't set up $APP (build-app.sh exit $code)" ;;
+    esac
+  else
+    legacy_launcher
   fi
 fi
 
