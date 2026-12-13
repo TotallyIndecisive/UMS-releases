@@ -20,6 +20,16 @@ While it runs, a spool icon sits in the menu bar: click it to see the current pr
 
 **Needs:** macOS 12 or newer and Node.js 20+ (the installer offers to install it with Homebrew). The menu bar is built with Apple's command line tools (`xcode-select --install`); without them the app still works, without the menu bar.
 
+## Android
+
+The Android app (phones and tablets, Android 7 or newer) is in the releases named **Update My Spool for Android** (tags `android-v…`). On the phone, open the newest one, tap `update-my-spool-android-<version>.apk` and open the download:
+
+1. Allow **Install unknown apps** for your browser or My Files when asked.
+2. Samsung: if the install is blocked, turn off **Settings › Security › Auto Blocker** (you can turn it back on afterwards).
+3. If Play Protect warns about an unknown developer, tap **Install anyway**.
+
+To update, install the newer APK over the old one; your library stays. Check a download with `SHA256SUMS` in the same release.
+
 ## Update
 
 The app tells you when there's a new version (a small pill, bottom left) and updates itself with one click, after backing up your library. Running the install command again also updates.
